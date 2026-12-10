@@ -41,6 +41,7 @@ TEMPLATE = """# {subject}
 [Click here to view the email]({url})
 
 **To**: {to}
+**Cc**: {cc}
 **From**: {_from}
 
 {page_content}
@@ -52,8 +53,9 @@ def _generate_email_markdown(state: State):
     return TEMPLATE.format(
         subject=contents["subject"],
         url=f"https://mail.google.com/mail/u/0/#inbox/{contents['id']}",
-        to=contents["to_email"],
-        _from=contents["from_email"],
+        to=contents.get("to_email", ""),
+        cc=contents.get("cc_email", ""),
+        _from=contents.get("sender_email") or contents["from_email"],
         page_content=contents["page_content"],
     )
 

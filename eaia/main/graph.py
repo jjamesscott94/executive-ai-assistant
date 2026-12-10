@@ -19,6 +19,7 @@ from eaia.main.human_inbox import (
 )
 from eaia.gmail import (
     send_email,
+    reply_recipients,
     mark_as_read,
     send_calendar_invite,
 )
@@ -140,8 +141,7 @@ def send_email_node(state, config):
     send_email(
         state["email"]["id"],
         _args["content"],
-        email,
-        addn_receipients=new_receipients,
+        reply_recipients(state["email"], email, new_receipients),
     )
 
 
