@@ -9,6 +9,7 @@ from langgraph.store.base import BaseStore
 from typing import TypedDict, Literal, Union, Optional
 from langgraph_sdk import get_client
 from eaia.main.config import get_config
+from eaia.recipients import approved_recipients
 
 LGC = get_client()
 
@@ -40,20 +41,36 @@ TEMPLATE = """# {subject}
 
 [Click here to view the email]({url})
 
-**To**: {to}
 **From**: {_from}
+**Replying to**: {recipients}
 
 {page_content}
 """
 
 
+def _pending_new_recipients(state: State):
+    messages = state.get("messages") or []
+    if not messages:
+        return None
+    tool_calls = getattr(messages[-1], "tool_calls", None) or []
+    if len(tool_calls) == 1 and tool_calls[0]["name"] == "ResponseEmailDraft":
+        return tool_calls[0]["args"].get("new_recipients")
+    return None
+
+
 def _generate_email_markdown(state: State):
     contents = state["email"]
+    try:
+        recipients = ", ".join(
+            approved_recipients(contents, _pending_new_recipients(state))
+        )
+    except ValueError:
+        recipients = "(unknown - this email cannot be replied to)"
     return TEMPLATE.format(
         subject=contents["subject"],
         url=f"https://mail.google.com/mail/u/0/#inbox/{contents['id']}",
-        to=contents["to_email"],
         _from=contents["from_email"],
+        recipients=recipients or "(none)",
         page_content=contents["page_content"],
     )
 
