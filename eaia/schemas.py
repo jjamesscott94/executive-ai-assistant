@@ -1,7 +1,7 @@
 from typing import Annotated, List, Literal
 from langchain_core.pydantic_v1 import BaseModel, Field
 from langgraph.graph.message import AnyMessage
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 
 from langgraph.graph import add_messages
@@ -15,6 +15,8 @@ class EmailData(TypedDict):
     page_content: str
     send_time: str
     to_email: str
+    reply_recipients: NotRequired[List[str]]
+    message_id: NotRequired[str]
 
 
 class RespondTo(BaseModel):

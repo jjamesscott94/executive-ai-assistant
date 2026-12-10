@@ -18,6 +18,11 @@ import email.utils
 from langchain_core.tools import tool
 from langchain_core.pydantic_v1 import BaseModel, Field
 
+from eaia.recipients import (
+    counterparty_pairs,
+    header_value,
+    reply_recipients_from_headers,
+)
 from eaia.schemas import EmailData
 
 logger = logging.getLogger(__name__)
@@ -96,8 +101,9 @@ def create_message(sender, to, subject, message_text, thread_id, original_messag
     message["to"] = ", ".join(to)
     message["from"] = sender
     message["subject"] = subject
-    message["In-Reply-To"] = original_message_id
-    message["References"] = original_message_id
+    if original_message_id:
+        message["In-Reply-To"] = original_message_id
+        message["References"] = original_message_id
     message["Message-ID"] = email.utils.make_msgid()
     msg = MIMEText(message_text)
     message.attach(msg)
@@ -106,62 +112,35 @@ def create_message(sender, to, subject, message_text, thread_id, original_messag
     return {"raw": raw, "threadId": thread_id}
 
 
-def get_recipients(
-    headers,
-    email_address,
-    addn_receipients=None,
-):
-    recipients = set(addn_receipients or [])
-    sender = None
-    for header in headers:
-        if header["name"].lower() in ["to", "cc"]:
-            recipients.update(header["value"].replace(" ", "").split(","))
-        if header["name"].lower() == "from":
-            sender = header["value"]
-    if sender:
-        recipients.add(sender)  # Ensure the original sender is included in the response
-    for r in list(recipients):
-        if email_address in r:
-            recipients.remove(r)
-    return list(recipients)
-
-
 def send_message(service, user_id, message):
     message = service.users().messages().send(userId=user_id, body=message).execute()
     return message
 
 
 def send_email(
-    email_id,
+    email_data,
     response_text,
-    email_address,
+    recipients,
     gmail_token: str | None = None,
     gmail_secret: str | None = None,
-    addn_receipients=None,
 ):
+    """Send `response_text` as a reply to the ingested `email_data`.
+
+    `recipients` is the approved list; the original message is not re-read.
+    """
+    if not recipients:
+        raise ValueError("Refusing to send a reply with no approved recipients")
     creds = get_credentials(gmail_token, gmail_secret)
 
     service = build("gmail", "v1", credentials=creds)
-    message = service.users().messages().get(userId="me", id=email_id).execute()
-
-    headers = message["payload"]["headers"]
-    message_id = next(
-        header["value"] for header in headers if header["name"].lower() == "message-id"
-    )
-    thread_id = message["threadId"]
-
-    # Get recipients and sender
-    recipients = get_recipients(headers, email_address, addn_receipients)
-
-    # Create the response
-    subject = next(
-        header["value"] for header in headers if header["name"].lower() == "subject"
-    )
-    response_subject = subject
     response_message = create_message(
-        "me", recipients, response_subject, response_text, thread_id, message_id
+        "me",
+        list(recipients),
+        email_data["subject"],
+        response_text,
+        email_data["thread_id"],
+        email_data.get("message_id", ""),
     )
-    # Send the response
     send_message(service, "me", response_message)
 
 
@@ -227,23 +206,11 @@ def fetch_group_emails(
                 subject = next(
                     header["value"] for header in headers if header["name"] == "Subject"
                 )
-                from_email = next(
-                    (header["value"] for header in headers if header["name"] == "From"),
-                    "",
-                ).strip()
-                _to_email = next(
-                    (header["value"] for header in headers if header["name"] == "To"),
-                    "",
-                ).strip()
-                if reply_to := next(
-                    (
-                        header["value"]
-                        for header in headers
-                        if header["name"] == "Reply-To"
-                    ),
-                    "",
-                ).strip():
-                    from_email = reply_to
+                from_email = ", ".join(
+                    email.utils.formataddr(pair) for pair in counterparty_pairs(headers)
+                )
+                _to_email = header_value(headers, "To").strip()
+                reply_recipients = reply_recipients_from_headers(headers, to_email)
                 send_time = next(
                     header["value"] for header in headers if header["name"] == "Date"
                 )
@@ -253,6 +220,8 @@ def fetch_group_emails(
                 yield {
                     "from_email": from_email,
                     "to_email": _to_email,
+                    "reply_recipients": reply_recipients,
+                    "message_id": header_value(headers, "Message-ID"),
                     "subject": subject,
                     "page_content": body,
                     "id": message["id"],
