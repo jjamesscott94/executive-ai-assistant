@@ -2,7 +2,7 @@ from langgraph.store.base import BaseStore
 from langchain_openai import ChatOpenAI
 from langchain_anthropic import ChatAnthropic
 from typing import TypedDict, Optional
-from langgraph.graph import StateGraph, START, END, MessagesState
+from langgraph.graph import StateGraph, START, END
 from langgraph.types import Command, Send
 
 TONE_INSTRUCTIONS = "Only update the prompt to include instructions on the **style and tone and format** of the response. Do NOT update the prompt to include anything about the actual content - only the style and tone and format. The user sometimes responds differently to different types of people - take that into account, but don't be too specific."
@@ -11,14 +11,10 @@ SCHEDULE_INSTRUCTIONS = "Only update the prompt to include instructions on how t
 BACKGROUND_INSTRUCTIONS = "Only update the propmpt to include pieces of information that are relevant to being the user's assistant. Do not update the instructions to include anything about the tone of emails sent, when to send calendar invites. Examples of good things to include are (but are not limited to): people's emails, addresses, etc."
 
 
-def get_trajectory_clean(messages):
-    response = []
-    for m in messages:
-        response.append(m.pretty_repr())
-    return "\n".join(response)
-
-
-class ReflectionState(MessagesState):
+# Reflection rewrites the instructions applied to every future email, so its
+# input is limited to text the user wrote. Email content and agent output are
+# attacker-influenced and must never be added to these prompts or this state.
+class ReflectionState(TypedDict):
     feedback: Optional[str]
     prompt_key: str
     assistant_key: str
@@ -37,11 +33,6 @@ These is their current prompt:
 <current_prompt>
 {current_prompt}
 </current_prompt>
-
-Here was the agent's trajectory:
-<trajectory>
-{trajectory}
-</trajectory>
 
 Here is the user's feedback:
 
@@ -68,11 +59,9 @@ async def update_general(state: ReflectionState, config, store: BaseStore):
     key = state["prompt_key"]
     result = await store.aget(namespace, key)
 
-    async def get_output(messages, current_prompt, feedback, instructions):
-        trajectory = get_trajectory_clean(messages)
+    async def get_output(current_prompt, feedback, instructions):
         prompt = general_reflection_prompt.format(
             current_prompt=current_prompt,
-            trajectory=trajectory,
             feedback=feedback,
             instructions=instructions,
         )
@@ -82,7 +71,6 @@ async def update_general(state: ReflectionState, config, store: BaseStore):
         return _output
 
     output = await get_output(
-        state["messages"],
         result.value["data"],
         state["feedback"],
         state["instructions"],
@@ -121,11 +109,6 @@ MEMORY_TO_UPDATE_INSTRUCTIONS = {
 
 CHOOSE_MEMORY_PROMPT = """You are helping an AI agent improve. You can do this by changing prompts.
 
-Here was the agent's trajectory:
-<trajectory>
-{trajectory}
-</trajectory>
-
 Here is the user's feedback:
 
 <feedback>
@@ -138,10 +121,10 @@ These are the different types of prompts that you can update in order to change 
 {types_of_prompts}
 </types_of_prompts>
 
-Please choose the types of prompts that are worth updating based on this trajectory + feedback. Only do this if the feedback seems like it has info relevant to the prompt. You will update the prompts themselves in a separate step. You do not have to update any memory types if you don't want to! Just leave it empty."""
+Please choose the types of prompts that are worth updating based on this feedback. Only do this if the feedback seems like it has info relevant to the prompt. You will update the prompts themselves in a separate step. You do not have to update any memory types if you don't want to! Just leave it empty."""
 
 
-class MultiMemoryInput(MessagesState):
+class MultiMemoryInput(TypedDict):
     prompt_types: list[str]
     feedback: str
     assistant_key: str
@@ -150,12 +133,10 @@ class MultiMemoryInput(MessagesState):
 async def determine_what_to_update(state: MultiMemoryInput):
     reflection_model = ChatOpenAI(model="gpt-4o", disable_streaming=True)
     reflection_model = ChatAnthropic(model="claude-3-5-sonnet-latest")
-    trajectory = get_trajectory_clean(state["messages"])
     types_of_prompts = "\n".join(
         [f"`{p_type}`: {MEMORY_TO_UPDATE[p_type]}" for p_type in state["prompt_types"]]
     )
     prompt = CHOOSE_MEMORY_PROMPT.format(
-        trajectory=trajectory,
         feedback=state["feedback"],
         types_of_prompts=types_of_prompts,
     )
@@ -167,7 +148,6 @@ async def determine_what_to_update(state: MultiMemoryInput):
     sends = []
     for t in response["memory_types_to_update"]:
         _state = {
-            "messages": state["messages"],
             "feedback": state["feedback"],
             "prompt_key": MEMORY_TO_UPDATE_KEYS[t],
             "assistant_key": state["assistant_key"],

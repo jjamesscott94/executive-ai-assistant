@@ -3,7 +3,7 @@
 import uuid
 
 from langsmith import traceable
-from eaia.schemas import State, email_template
+from eaia.schemas import State
 from langgraph.types import interrupt
 from langgraph.store.base import BaseStore
 from typing import TypedDict, Literal, Union, Optional
@@ -89,12 +89,6 @@ async def send_message(state: State, config, store):
         "description": _generate_email_markdown(state),
     }
     response = interrupt([request])[0]
-    _email_template = email_template.format(
-        email_thread=state["email"]["page_content"],
-        author=state["email"]["from_email"],
-        subject=state["email"]["subject"],
-        to=state["email"].get("to_email", ""),
-    )
     if response["type"] == "response":
         msg = {
             "type": "tool",
@@ -105,13 +99,6 @@ async def send_message(state: State, config, store):
         if memory:
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    }
-                ]
-                + state["messages"],
                 "feedback": f"{user} responded in this way: {response['args']}",
                 "prompt_types": ["background"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
@@ -155,12 +142,6 @@ async def send_email_draft(state: State, config, store):
         "description": _generate_email_markdown(state),
     }
     response = interrupt([request])[0]
-    _email_template = email_template.format(
-        email_thread=state["email"]["page_content"],
-        author=state["email"]["from_email"],
-        subject=state["email"]["subject"],
-        to=state["email"].get("to_email", ""),
-    )
     if response["type"] == "response":
         msg = {
             "type": "tool",
@@ -171,13 +152,6 @@ async def send_email_draft(state: State, config, store):
         if memory:
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    }
-                ]
-                + state["messages"],
                 "feedback": f"Error, {user} interrupted and gave this feedback: {response['args']}",
                 "prompt_types": ["tone", "email", "background", "calendar"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
@@ -215,16 +189,6 @@ async def send_email_draft(state: State, config, store):
             corrected = response["args"]["args"]["content"]
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    },
-                    {
-                        "role": "assistant",
-                        "content": state["messages"][-1].tool_calls[0]["args"]["content"],
-                    },
-                ],
                 "feedback": f"A better response would have been: {corrected}",
                 "prompt_types": ["tone", "email", "background", "calendar"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
@@ -255,24 +219,11 @@ async def notify(state: State, config, store):
         "description": _generate_email_markdown(state),
     }
     response = interrupt([request])[0]
-    _email_template = email_template.format(
-        email_thread=state["email"]["page_content"],
-        author=state["email"]["from_email"],
-        subject=state["email"]["subject"],
-        to=state["email"].get("to_email", ""),
-    )
     if response["type"] == "response":
         msg = {"type": "user", "content": response["args"]}
         if memory:
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    }
-                ]
-                + state["messages"],
                 "feedback": f"{user} gave these instructions: {response['args']}",
                 "prompt_types": ["email", "background", "calendar"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
@@ -316,12 +267,6 @@ async def send_cal_invite(state: State, config, store):
         "description": _generate_email_markdown(state),
     }
     response = interrupt([request])[0]
-    _email_template = email_template.format(
-        email_thread=state["email"]["page_content"],
-        author=state["email"]["from_email"],
-        subject=state["email"]["subject"],
-        to=state["email"].get("to_email", ""),
-    )
     if response["type"] == "response":
         msg = {
             "type": "tool",
@@ -332,13 +277,6 @@ async def send_cal_invite(state: State, config, store):
         if memory:
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    }
-                ]
-                + state["messages"],
                 "feedback": f"{user} interrupted gave these instructions: {response['args']}",
                 "prompt_types": ["email", "background", "calendar"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
@@ -375,13 +313,6 @@ async def send_cal_invite(state: State, config, store):
         if memory:
             await save_email(state, config, store, "email")
             rewrite_state = {
-                "messages": [
-                    {
-                        "role": "user",
-                        "content": f"Draft a response to this email:\n\n{_email_template}",
-                    }
-                ]
-                + state["messages"],
                 "feedback": f"{user} interrupted gave these instructions: {response['args']}",
                 "prompt_types": ["email", "background", "calendar"],
                 "assistant_key": config["configurable"].get("assistant_id", "default"),
