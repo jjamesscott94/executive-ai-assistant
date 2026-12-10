@@ -106,24 +106,51 @@ def create_message(sender, to, subject, message_text, thread_id, original_messag
     return {"raw": raw, "threadId": thread_id}
 
 
-def get_recipients(
-    headers,
-    email_address,
-    addn_receipients=None,
-):
-    recipients = set(addn_receipients or [])
-    sender = None
-    for header in headers:
-        if header["name"].lower() in ["to", "cc"]:
-            recipients.update(header["value"].replace(" ", "").split(","))
-        if header["name"].lower() == "from":
-            sender = header["value"]
-    if sender:
-        recipients.add(sender)  # Ensure the original sender is included in the response
-    for r in list(recipients):
-        if email_address in r:
-            recipients.remove(r)
-    return list(recipients)
+def _header_values(headers, name):
+    return [
+        header["value"] for header in headers or [] if header["name"].lower() == name
+    ]
+
+
+def parse_addresses(values: Iterable[str], exclude: str | None = None) -> list[str]:
+    """Parse address header values into unique mailbox addresses."""
+    values = [value for value in values if value]
+    for value in values:
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"Address value contains a line break: {value!r}")
+    excluded = exclude.strip().lower() if exclude else None
+    addresses = []
+    seen = set()
+    for _, addr in email.utils.getaddresses(values):
+        addr = addr.strip()
+        if not addr or "@" not in addr:
+            continue
+        # Skip addresses that would parse differently once written to the To header.
+        if email.utils.getaddresses([addr]) != [("", addr)]:
+            logger.warning(f"Skipping unparseable address: {addr!r}")
+            continue
+        key = addr.lower()
+        if key == excluded or key in seen:
+            continue
+        seen.add(key)
+        addresses.append(addr)
+    return addresses
+
+
+def reply_recipients(
+    email_data: EmailData, email_address: str, addn_receipients=None
+) -> list[str]:
+    """Recipients of a reply, taken only from the ingested email shown for approval."""
+    sender = email_data.get("sender_email") or email_data.get("from_email", "")
+    return parse_addresses(
+        [
+            sender,
+            email_data.get("to_email", ""),
+            email_data.get("cc_email", ""),
+            *(addn_receipients or []),
+        ],
+        exclude=email_address,
+    )
 
 
 def send_message(service, user_id, message):
@@ -134,11 +161,18 @@ def send_message(service, user_id, message):
 def send_email(
     email_id,
     response_text,
-    email_address,
+    recipients: list[str],
     gmail_token: str | None = None,
     gmail_secret: str | None = None,
-    addn_receipients=None,
 ):
+    """Reply to `email_id`, sending only to the given already-approved recipients.
+
+    Recipients are never re-read from the Gmail message, so headers that differ
+    from what the owner approved cannot add anyone to the reply.
+    """
+    recipients = parse_addresses(recipients)
+    if not recipients:
+        raise ValueError("No recipients to send the reply to.")
     creds = get_credentials(gmail_token, gmail_secret)
 
     service = build("gmail", "v1", credentials=creds)
@@ -149,9 +183,6 @@ def send_email(
         header["value"] for header in headers if header["name"].lower() == "message-id"
     )
     thread_id = message["threadId"]
-
-    # Get recipients and sender
-    recipients = get_recipients(headers, email_address, addn_receipients)
 
     # Create the response
     subject = next(
@@ -231,10 +262,9 @@ def fetch_group_emails(
                     (header["value"] for header in headers if header["name"] == "From"),
                     "",
                 ).strip()
-                _to_email = next(
-                    (header["value"] for header in headers if header["name"] == "To"),
-                    "",
-                ).strip()
+                sender_email = ", ".join(_header_values(headers, "from")).strip()
+                _to_email = ", ".join(_header_values(headers, "to")).strip()
+                cc_email = ", ".join(_header_values(headers, "cc")).strip()
                 if reply_to := next(
                     (
                         header["value"]
@@ -253,6 +283,8 @@ def fetch_group_emails(
                 yield {
                     "from_email": from_email,
                     "to_email": _to_email,
+                    "sender_email": sender_email,
+                    "cc_email": cc_email,
                     "subject": subject,
                     "page_content": body,
                     "id": message["id"],
