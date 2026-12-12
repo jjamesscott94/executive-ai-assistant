@@ -14,6 +14,8 @@ import base64
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 import email.utils
+from email import errors
+from email.headerregistry import HeaderRegistry
 
 from langchain_core.tools import tool
 from langchain_core.pydantic_v1 import BaseModel, Field
@@ -106,24 +108,55 @@ def create_message(sender, to, subject, message_text, thread_id, original_messag
     return {"raw": raw, "threadId": thread_id}
 
 
+_HEADER_REGISTRY = HeaderRegistry()
+
+
+def _parse_mailboxes(value):
+    """Split an address-list header into (display_name, addr_spec) pairs.
+
+    Raises ValueError when the header cannot be parsed without guessing, so a
+    reply is never sent to a recipient set that differs from the raw header.
+    """
+    try:
+        parsed = _HEADER_REGISTRY("To", value)
+    except Exception as e:
+        raise ValueError(f"Could not parse recipient header {value!r}") from e
+    invalid = [d for d in parsed.defects if isinstance(d, errors.InvalidHeaderDefect)]
+    if invalid:
+        raise ValueError(f"Could not parse recipient header {value!r}: {invalid}")
+    mailboxes = []
+    for address in parsed.addresses:
+        if not address.username or not address.domain:
+            raise ValueError(f"Could not parse recipient header {value!r}")
+        mailboxes.append((address.display_name, address.addr_spec))
+    return mailboxes
+
+
 def get_recipients(
     headers,
     email_address,
     addn_receipients=None,
 ):
-    recipients = set(addn_receipients or [])
+    own_addresses = {addr.casefold() for _, addr in _parse_mailboxes(email_address)}
+    values = []
     sender = None
     for header in headers:
         if header["name"].lower() in ["to", "cc"]:
-            recipients.update(header["value"].replace(" ", "").split(","))
+            values.append(header["value"])
         if header["name"].lower() == "from":
             sender = header["value"]
     if sender:
-        recipients.add(sender)  # Ensure the original sender is included in the response
-    for r in list(recipients):
-        if email_address in r:
-            recipients.remove(r)
-    return list(recipients)
+        values.append(sender)  # Ensure the original sender is included in the response
+    values.extend(addn_receipients or [])
+
+    recipients = {}
+    for value in values:
+        for name, addr in _parse_mailboxes(value):
+            key = addr.casefold()
+            if key in own_addresses or key in recipients:
+                continue
+            recipients[key] = email.utils.formataddr((name, addr))
+    return list(recipients.values())
 
 
 def send_message(service, user_id, message):
