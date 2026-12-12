@@ -165,6 +165,16 @@ def send_email(
     send_message(service, "me", response_message)
 
 
+def _is_from_address(from_header: str, address: str) -> bool:
+    # Only the addr-spec identifies the sender; the display name is free text
+    # that any sender can set to look like the monitored address.
+    parsed = email.utils.getaddresses([from_header])
+    if len(parsed) != 1:
+        return False
+    _display_name, sender = parsed[0]
+    return bool(sender) and sender.strip().lower() == address.strip().lower()
+
+
 def fetch_group_emails(
     to_email,
     minutes_since: int = 30,
@@ -216,14 +226,17 @@ def fetch_group_emails(
                 for header in last_message["payload"].get("headers")
                 if header["name"] == "From"
             )
-            if to_email in last_from_header:
+            if _is_from_address(last_from_header, to_email):
                 yield {
                     "id": message["id"],
                     "thread_id": message["threadId"],
                     "user_respond": True,
                 }
             # Check if the last message was from you and if the current message is the last in the thread
-            if to_email not in from_header and message["id"] == last_message["id"]:
+            if (
+                not _is_from_address(from_header, to_email)
+                and message["id"] == last_message["id"]
+            ):
                 subject = next(
                     header["value"] for header in headers if header["name"] == "Subject"
                 )
