@@ -1,0 +1,14 @@
+{
+  "name": "review-card-xss-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "esbuild": "0.25.0",
+    "puppeteer-core": "24.15.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-markdown": "10.1.0",
+    "rehype-raw": "7.0.0",
+    "remark-gfm": "4.0.1"
+  }
+}
