@@ -1,6 +1,8 @@
 """Parts of the graph that require human input."""
 
+import re
 import uuid
+from urllib.parse import quote
 
 from langsmith import traceable
 from eaia.schemas import State, email_template
@@ -47,14 +49,30 @@ TEMPLATE = """# {subject}
 """
 
 
+_MARKDOWN_PUNCTUATION = re.compile(r"([!-/:-@\[-`{-~])")
+
+
+def _escape_markdown(text, single_line: bool = False) -> str:
+    """Render untrusted email text as literal characters.
+
+    Agent Inbox renders the description as markdown with raw HTML enabled and
+    no sanitizer, so every ASCII punctuation character (including the HTML
+    metacharacters) is backslash-escaped to keep it from forming markup.
+    """
+    text = "" if text is None else str(text)
+    if single_line:
+        text = " ".join(text.split())
+    return _MARKDOWN_PUNCTUATION.sub(r"\\\1", text)
+
+
 def _generate_email_markdown(state: State):
     contents = state["email"]
     return TEMPLATE.format(
-        subject=contents["subject"],
-        url=f"https://mail.google.com/mail/u/0/#inbox/{contents['id']}",
-        to=contents["to_email"],
-        _from=contents["from_email"],
-        page_content=contents["page_content"],
+        subject=_escape_markdown(contents["subject"], single_line=True),
+        url=f"https://mail.google.com/mail/u/0/#inbox/{quote(str(contents['id']), safe='')}",
+        to=_escape_markdown(contents["to_email"], single_line=True),
+        _from=_escape_markdown(contents["from_email"], single_line=True),
+        page_content=_escape_markdown(contents["page_content"]),
     )
 
 
