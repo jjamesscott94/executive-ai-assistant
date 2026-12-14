@@ -21,7 +21,10 @@ class RespondTo(BaseModel):
     logic: str = Field(
         description="logic on WHY the response choice is the way it is", default=""
     )
-    response: Literal["no", "email", "notify", "question"] = "no"
+    response: Literal["no", "email", "notify", "question"] = Field(
+        ...,
+        description="the triage decision for this email; always required",
+    )
 
 
 class ResponseEmailDraft(BaseModel):

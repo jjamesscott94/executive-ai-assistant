@@ -61,10 +61,18 @@ async def triage_input(state: State, config: RunnableConfig, store: BaseStore):
         triage_email=prompt_config["triage_email"],
         triage_notify=prompt_config["triage_notify"],
     )
-    model = llm.with_structured_output(RespondTo).bind(
+    model = llm.with_structured_output(RespondTo, include_raw=True).bind(
         tool_choice={"type": "function", "function": {"name": "RespondTo"}}
     )
-    response = await model.ainvoke(input_message)
+    result = await model.ainvoke(input_message)
+    response = result.get("parsed")
+    if result.get("parsing_error") is not None or not isinstance(response, RespondTo):
+        # Ignoring marks the email read without review, so anything short of a
+        # valid explicit decision must go to the owner instead.
+        response = RespondTo(
+            logic="Triage did not return a valid decision; escalating for review.",
+            response="notify",
+        )
     if len(state["messages"]) > 0:
         delete_messages = [RemoveMessage(id=m.id) for m in state["messages"]]
         return {"triage": response, "messages": delete_messages}
