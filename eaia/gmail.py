@@ -3,7 +3,10 @@ from datetime import datetime, timedelta, time
 from pathlib import Path
 from typing import Iterable
 import pytz
+import errno
 import os
+import stat
+import tempfile
 
 from dateutil import parser
 from google.auth.transport.requests import Request
@@ -30,21 +33,69 @@ _PORT = 54191
 _SECRETS_DIR = _ROOT / ".secrets"
 _SECRETS_PATH = str(_SECRETS_DIR / "secrets.json")
 _TOKEN_PATH = str(_SECRETS_DIR / "token.json")
+_SECRETS_DIR_MODE = 0o700
+_SECRET_FILE_MODE = 0o600
+
+
+def _ensure_private_secrets_dir() -> None:
+    _SECRETS_DIR.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.mkdir(_SECRETS_DIR, _SECRETS_DIR_MODE)
+    except FileExistsError:
+        pass
+    info = os.lstat(_SECRETS_DIR)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f"{_SECRETS_DIR} must be a real directory, not a symlink")
+    if info.st_uid != os.geteuid():
+        raise RuntimeError(f"{_SECRETS_DIR} must be owned by the current user")
+    os.chmod(_SECRETS_DIR, _SECRETS_DIR_MODE)
+    for path in (_TOKEN_PATH, _SECRETS_PATH):
+        _restrict_existing_secret_file(path)
+
+
+def _restrict_existing_secret_file(path: str) -> None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            return
+        raise
+    try:
+        os.fchmod(fd, _SECRET_FILE_MODE)
+    finally:
+        os.close(fd)
+
+
+def _write_secret_file(path: str, content: str) -> None:
+    # A fresh owner-only file replaces the old one, so readers holding the old
+    # file open never see the new contents.
+    fd, tmp_path = tempfile.mkstemp(dir=_SECRETS_DIR, prefix=".tmp-")
+    try:
+        os.fchmod(fd, _SECRET_FILE_MODE)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(content)
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def get_credentials(
     gmail_token: str | None = None, gmail_secret: str | None = None
 ) -> Credentials:
     creds = None
-    _SECRETS_DIR.mkdir(parents=True, exist_ok=True)
+    _ensure_private_secrets_dir()
     gmail_token = gmail_token or os.getenv("GMAIL_TOKEN")
     if gmail_token:
-        with open(_TOKEN_PATH, "w") as token:
-            token.write(gmail_token)
+        _write_secret_file(_TOKEN_PATH, gmail_token)
     gmail_secret = gmail_secret or os.getenv("GMAIL_SECRET")
     if gmail_secret:
-        with open(_SECRETS_PATH, "w") as secret:
-            secret.write(gmail_secret)
+        _write_secret_file(_SECRETS_PATH, gmail_secret)
     if os.path.exists(_TOKEN_PATH):
         creds = Credentials.from_authorized_user_file(_TOKEN_PATH)
 
@@ -59,8 +110,7 @@ def get_credentials(
         else:
             flow = InstalledAppFlow.from_client_secrets_file(_SECRETS_PATH, _SCOPES)
             creds = flow.run_local_server(port=_PORT)
-        with open(_TOKEN_PATH, "w") as token:
-            token.write(creds.to_json())
+        _write_secret_file(_TOKEN_PATH, creds.to_json())
 
     return creds
 
